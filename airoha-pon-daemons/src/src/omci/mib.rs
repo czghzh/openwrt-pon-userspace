@@ -26,7 +26,8 @@ pub use super::schema::{
     CLASS_ETHERNET_PM_HISTORY_DATA, CLASS_ETHERNET_PM_HISTORY_DATA_2,
     CLASS_ETHERNET_PM_HISTORY_DATA_3, CLASS_EXTENDED_VLAN_TAGGING, CLASS_FEC_PM_HISTORY_DATA,
     CLASS_GAL_ETHERNET_PROFILE, CLASS_GEM_INTERWORKING_TP, CLASS_GEM_PORT_NETWORK_CTP,
-    CLASS_GEM_PORT_PM_HISTORY_DATA, CLASS_IEEE_8021P_MAPPER, CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+    CLASS_GEM_PORT_NETWORK_CTP_PM_HISTORY_DATA, CLASS_GEM_PORT_PM_HISTORY_DATA,
+    CLASS_IEEE_8021P_MAPPER, CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
     CLASS_MAC_BRIDGE_PORT_FILTER_PREASSIGN_DATA, CLASS_MAC_BRIDGE_PORT_PM_HISTORY_DATA,
     CLASS_MAC_BRIDGE_SERVICE_PROFILE, CLASS_MULTICAST_GEM_INTERWORKING_TP,
     CLASS_MULTICAST_OPERATIONS_PROFILE, CLASS_MULTICAST_SUBSCRIBER_CONFIG,
@@ -1393,6 +1394,14 @@ impl Mib {
         if !snapshot.data_paths.iter().any(|path| !path.multicast) {
             snapshot.data_paths.extend(mapper_paths.into_values());
         }
+        if !snapshot.data_paths.iter().any(|path| !path.multicast) && unicast_by_entity.len() == 1 {
+            if let Some(mut path) = unicast_by_entity.into_values().next() {
+                if path.pbit_mask == 0 {
+                    path.pbit_mask = u8::MAX;
+                }
+                snapshot.data_paths.push(path);
+            }
+        }
         /*
          * Class 281 activates its downstream GEM at creation time. Existing bridge
          * paths preserve concrete VIDs; DATA_PATH_VLAN_ANY represents GEM-wide delivery.
@@ -2054,5 +2063,76 @@ mod tests {
 
         assert_eq!(mib.dispatch(&set).result(), Some(RESULT_SUCCESS));
         assert_eq!(mib.entities[&filter].attributes[&1].value, value);
+    }
+
+    #[test]
+    fn extended_omci_creates_traffic_descriptor_gem_ctp_and_ctp_pm() {
+        let mut mib = Mib::from_identity(&IdentityConfig::default());
+
+        /* 8-byte (CIR + PIR only, as sent by Huawei OLT) and 19-byte Create Class 280. */
+        let huawei_td_payload: [u8; 8] = [0x12, 0x8a, 0x18, 0x00, 0x12, 0x8a, 0x18, 0x00];
+        let td8_create = Request {
+            encoding: super::super::protocol::Encoding::Extended,
+            tci: 9,
+            message_type: 0x44,
+            action: ACTION_CREATE,
+            class_id: CLASS_TRAFFIC_DESCRIPTOR,
+            entity_id: 1,
+            attribute_mask: 0,
+            payload: &huawei_td_payload,
+            content: &huawei_td_payload,
+        };
+        assert_eq!(mib.dispatch(&td8_create).result(), Some(RESULT_SUCCESS));
+
+        let mut td_payload = [0u8; 19];
+        td_payload[0..4].copy_from_slice(&100_000u32.to_be_bytes());
+        td_payload[4..8].copy_from_slice(&1_000_000u32.to_be_bytes());
+        let td_create = Request {
+            encoding: super::super::protocol::Encoding::Extended,
+            tci: 10,
+            message_type: 0x44,
+            action: ACTION_CREATE,
+            class_id: CLASS_TRAFFIC_DESCRIPTOR,
+            entity_id: 2,
+            attribute_mask: 0,
+            payload: &td_payload,
+            content: &td_payload,
+        };
+        assert_eq!(mib.dispatch(&td_create).result(), Some(RESULT_SUCCESS));
+
+        /* 11-byte and 13-byte Create Class 268 (omitting optional trailing attributes). */
+        for (idx, payload_len) in [(1u16, 11usize), (2u16, 13usize)] {
+            let mut gem_payload = vec![0u8; payload_len];
+            gem_payload[0..2].copy_from_slice(&(100 + idx).to_be_bytes());
+            gem_payload[2..4].copy_from_slice(&0x8000u16.to_be_bytes());
+            gem_payload[4] = 3;
+            let gem_create = Request {
+                encoding: super::super::protocol::Encoding::Extended,
+                tci: 10 + idx,
+                message_type: 0x44,
+                action: ACTION_CREATE,
+                class_id: CLASS_GEM_PORT_NETWORK_CTP,
+                entity_id: idx,
+                attribute_mask: 0,
+                payload: &gem_payload,
+                content: &gem_payload,
+            };
+            assert_eq!(mib.dispatch(&gem_create).result(), Some(RESULT_SUCCESS));
+        }
+
+        /* Create Class 341 (GEM Port Network CTP PM History Data) with 2-byte threshold pointer. */
+        let threshold_ptr = 0x0001u16.to_be_bytes();
+        let pm_create = Request {
+            encoding: super::super::protocol::Encoding::Extended,
+            tci: 13,
+            message_type: 0x44,
+            action: ACTION_CREATE,
+            class_id: CLASS_GEM_PORT_NETWORK_CTP_PM_HISTORY_DATA,
+            entity_id: 1,
+            attribute_mask: 0,
+            payload: &threshold_ptr,
+            content: &threshold_ptr,
+        };
+        assert_eq!(mib.dispatch(&pm_create).result(), Some(RESULT_SUCCESS));
     }
 }
