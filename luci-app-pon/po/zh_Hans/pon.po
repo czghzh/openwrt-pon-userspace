@@ -998,3 +998,12 @@ msgstr "当前运行的 OAM 代理未上报该实际值。"
 
 msgid "The port count is embedded in the 26-byte ONU capabilities attribute."
 msgstr "端口数量嵌在 26 字节的 ONU 能力属性中上报。"
+
+msgid "Line mode, registration code and ONU identity take effect after the PON interface restarts."
+msgstr "线路模式、注册码与 ONU 身份将在重启 PON 接口后生效。"
+
+msgid "Device registration code"
+msgstr "设备注册码"
+
+msgid "Telecom / Unicom / Mobile registration code input"
+msgstr "电信 联通 移动 注册码输入口"

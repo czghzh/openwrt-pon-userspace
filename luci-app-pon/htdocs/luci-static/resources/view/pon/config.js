@@ -78,6 +78,46 @@ function sectionUsesEpon(sectionId) {
 	return isEponMode(uci.get('pon', line, 'mode'));
 }
 
+function findProtocolSection(type, lineSectionId) {
+	var sections = uci.sections('pon', type);
+
+	for (var i = 0; i < sections.length; i++) {
+		if (sections[i].line === lineSectionId)
+			return sections[i]['.name'];
+	}
+
+	return null;
+}
+
+function addOmciIdentityOption(s, optionName, title, minLen, maxLen, description) {
+	var o = s.option(form.Value, 'omci_' + optionName, title);
+
+	o.rmempty = true;
+	o.retain = true;
+	o.depends('mode', '');
+	o.depends('mode', 'xgpon');
+	o.depends('mode', 'xgspon');
+	o.validate = asciiLength(minLen, maxLen);
+	if (description)
+		o.description = description;
+	o.cfgvalue = function(sectionId) {
+		var omciId = findProtocolSection('omci', sectionId);
+		return omciId ? uci.get('pon', omciId, optionName) : null;
+	};
+	o.write = function(sectionId, formvalue) {
+		var omciId = findProtocolSection('omci', sectionId);
+		if (omciId)
+			uci.set('pon', omciId, optionName, formvalue);
+	};
+	o.remove = function(sectionId) {
+		var omciId = findProtocolSection('omci', sectionId);
+		if (omciId)
+			uci.unset('pon', omciId, optionName);
+	};
+
+	return o;
+}
+
 function formatStorageSize(bytes) {
 	var units = [ 'B', 'KiB', 'MiB', 'GiB' ];
 	var size = Number(bytes);
@@ -193,15 +233,12 @@ return view.extend({
 		oam = data.oam;
 		identity = oam ? oam.onu_identity : null;
 
-		m = new form.Map('pon', _('PON'),
-			_('Project source:') +
-			' <a href="https://github.com/pbs05/openwrt-pon-userspace/tree/main/luci-app-pon" target="_blank" rel="noreferrer noopener">openwrt-pon-userspace/luci-app-pon</a>');
+		m = new form.Map('pon');
 		m.readonly = !L.hasViewPermission();
 
-		s = m.section(form.TypedSection, 'xpon', _('PON line'));
+		s = m.section(form.TypedSection, 'xpon');
 		s.anonymous = false;
 		s.addremove = false;
-		s.description = _('Line mode and registration identity take effect after the PON interface restarts.');
 
 		o = s.option(form.DummyValue, 'device', _('PON interface'));
 		o.default = '-';
@@ -217,20 +254,56 @@ return view.extend({
 		o = s.option(form.Value, 'serial_number', _('Serial number (SN)'));
 		o.placeholder = _('Board serial number');
 		o.rmempty = true;
+		o.retain = true;
 		o.validate = validateSerialNumber;
 		o.depends('mode', '');
 		o.depends('mode', 'xgpon');
 		o.depends('mode', 'xgspon');
 		o.description = _('Used only by XG-PON and XGS-PON PLOAM registration; EPON registers with the PON MAC address.');
 
-		o = s.option(form.Value, 'registration_id', _('Registration-ID'));
+		o = s.option(form.Value, 'registration_id', _('Device registration code'));
 		o.password = true;
 		o.rmempty = true;
-		o.depends('mode', '');
-		o.depends('mode', 'xgpon');
-		o.depends('mode', 'xgspon');
+		o.forcewrite = true;
 		o.validate = asciiLength(1, 36);
-		o.description = _('Optional; sent as all zeros when empty.');
+		o.description = _('Telecom / Unicom / Mobile registration code input');
+		o.cfgvalue = function(sectionId) {
+			var omciId = findProtocolSection('omci', sectionId);
+			var oamId = findProtocolSection('oam', sectionId);
+
+			return uci.get('pon', sectionId, 'registration_id') ||
+				(omciId && (uci.get('pon', omciId, 'loid') || uci.get('pon', omciId, 'loid_password'))) ||
+				(oamId && (uci.get('pon', oamId, 'loid') || uci.get('pon', oamId, 'loid_password'))) ||
+				'';
+		};
+		o.write = function(sectionId, formvalue) {
+			var omciId = findProtocolSection('omci', sectionId);
+			var oamId = findProtocolSection('oam', sectionId);
+
+			uci.set('pon', sectionId, 'registration_id', formvalue);
+			if (omciId) {
+				uci.set('pon', omciId, 'loid', formvalue.slice(0, 24));
+				uci.set('pon', omciId, 'loid_password', formvalue.slice(0, 12));
+			}
+			if (oamId) {
+				uci.set('pon', oamId, 'loid', formvalue.slice(0, 24));
+				uci.set('pon', oamId, 'loid_password', formvalue.slice(0, 12));
+			}
+		};
+		o.remove = function(sectionId) {
+			var omciId = findProtocolSection('omci', sectionId);
+			var oamId = findProtocolSection('oam', sectionId);
+
+			uci.unset('pon', sectionId, 'registration_id');
+			if (omciId) {
+				uci.unset('pon', omciId, 'loid');
+				uci.unset('pon', omciId, 'loid_password');
+			}
+			if (oamId) {
+				uci.unset('pon', oamId, 'loid');
+				uci.unset('pon', oamId, 'loid_password');
+			}
+		};
 
 		o = s.option(form.Value, 'macaddr', _('PON MAC address'));
 		o.placeholder = _('Board MAC address');
@@ -238,74 +311,12 @@ return view.extend({
 		o.validate = validateMacAddress;
 		o.description = _('Overrides the PON interface MAC used for EPON registration and the CTC ONU SN. Takes effect after a PON restart. Clearing it restores the factory MAC only after a reboot.');
 
-		s = m.section(form.TypedSection, 'omci', _('OMCI settings'));
-		s.anonymous = false;
-		s.addremove = false;
-		s.filter = function(sectionId) {
-			return !sectionUsesEpon(sectionId);
-		};
-		s.tab('authentication', _('Authentication'));
-		s.tab('identity', _('ONU identity'));
-		s.tab('compatibility', _('Compatibility'));
-
-		o = s.taboption('authentication', form.DummyValue, 'line', _('XG-PON configuration'));
-		o.default = '-';
-
-		o = s.taboption('authentication', form.DummyValue, 'device', _('OMCI interface'));
-		o.default = '-';
-
-		o = s.taboption('authentication', form.Value, 'loid', _('LOID'));
-		o.rmempty = true;
-		o.validate = asciiLength(1, 24);
-
-		o = s.taboption('authentication', form.ListValue, 'loid_padding', _('LOID padding'));
-		o.default = 'trailing';
-		o.value('leading', _('Before the LOID (right aligned)'));
-		o.value('trailing', _('After the LOID (left aligned)'));
-		o.description = _('Which side of the 24-byte LOID field carries the 0x00 fill.');
-
-		o = s.taboption('authentication', form.Value, 'loid_password', _('LOID password'));
-		o.password = true;
-		o.rmempty = true;
-		o.validate = asciiLength(1, 12);
-
-		o = s.taboption('identity', form.Value, 'vendor_id', _('Vendor ID'));
-		o.rmempty = true;
-		o.validate = asciiLength(4, 4);
-		o.description = _('Usually the same as the first four characters of the serial number.');
-
-		o = s.taboption('identity', form.Value, 'equipment_id', _('Equipment ID'));
-		o.rmempty = true;
-		o.validate = asciiLength(1, 20);
-
-		o = s.taboption('identity', form.Value, 'hardware_version', _('Hardware version'));
-		o.rmempty = true;
-		o.validate = asciiLength(1, 14);
-
-		o = s.taboption('identity', form.Value, 'software_version', _('Software version'));
-		o.rmempty = true;
-		o.validate = asciiLength(1, 14);
-
-		o = s.taboption('identity', form.Value, 'operator_id', _('Operator ID'));
-		o.rmempty = true;
-		o.validate = asciiLength(1, 4);
-
-		o = s.taboption('compatibility', form.ListValue, 'omcc_version', _('OMCC version'));
-		o.value('0xb0', '0xb0');
-		o.value('0x86', '0x86');
-		o.default = '0xb0';
-		o.rmempty = false;
-		o.description = _('If the ONU cannot register with a Huawei OLT, try OMCC version 0x86.');
-
-		o = s.taboption('compatibility', form.Flag, 'disable_enhanced_security', _('Disable enhanced security (Class 332)'));
-		o.default = '0';
-		o.rmempty = true;
-
-		o = s.taboption('compatibility', form.Value, 'alloc_id_timeout', _('Alloc-ID wait timeout'));
-		o.datatype = 'uinteger';
-		o.placeholder = '30';
-		o.rmempty = true;
-		o.description = _('Seconds a data path may wait for PLOAM to assign its Alloc-ID before it is reported as failed. The ONU keeps waiting afterwards; 0 disables the timeout.');
+		addOmciIdentityOption(s, 'vendor_id', _('Vendor ID'), 4, 4,
+			_('Usually the same as the first four characters of the serial number.'));
+		addOmciIdentityOption(s, 'equipment_id', _('Equipment ID'), 1, 20);
+		addOmciIdentityOption(s, 'hardware_version', _('Hardware version'), 1, 14);
+		addOmciIdentityOption(s, 'software_version', _('Software version'), 1, 14);
+		addOmciIdentityOption(s, 'operator_id', _('Operator ID'), 1, 4);
 
 		s = m.section(form.TypedSection, 'oam', _('EPON OAM settings'));
 		s.anonymous = false;
@@ -327,28 +338,17 @@ return view.extend({
 		o.value('ieee', _('IEEE 802.3ah'));
 		o.value('ctc', _('IEEE 802.3ah + CTC'));
 
-		o = s.taboption('authentication', form.Value, 'loid', _('LOID'));
-		o.rmempty = true;
-		o.depends('operator', 'ctc');
-		o.validate = asciiLength(1, 24);
-		applyActualValue(o, oam && typeof oam.loid_sent === 'string' ? {
-			text: printableWire(oam.loid_sent) || _('Not configured'),
-			wire: oam.loid_sent,
-			sent: oam.operator === 'ctc'
-		} : null);
-
 		o = s.taboption('authentication', form.ListValue, 'loid_padding', _('LOID padding'));
 		o.default = 'leading';
 		o.depends('operator', 'ctc');
 		o.value('leading', _('Before the LOID (right aligned)'));
 		o.value('trailing', _('After the LOID (left aligned)'));
 		o.description = _('Which side of the 24-byte LOID field carries the 0x00 fill.');
-
-		o = s.taboption('authentication', form.Value, 'loid_password', _('LOID password'));
-		o.password = true;
-		o.rmempty = true;
-		o.depends('operator', 'ctc');
-		o.validate = asciiLength(1, 12);
+		if (oam && typeof oam.loid_sent === 'string') {
+			o.description += ' ' + (oam.operator === 'ctc' ?
+				_('Actually sent: %s').format(spacedWire(oam.loid_sent)) :
+				_('Not sent with the current OAM profile or CTC version.'));
+		}
 
 		o = s.taboption('identity', form.Value, 'vendor_id', _('Vendor ID'));
 		o.rmempty = true;
