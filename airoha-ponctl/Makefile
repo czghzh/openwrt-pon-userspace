@@ -8,18 +8,19 @@ PKG_RELEASE:=2
 PKG_URL:=https://github.com/pbs05/openwrt-pon-userspace/tree/main/airoha-ponctl
 
 PKG_LICENSE:=GPL-2.0-only
-PKG_BUILD_DEPENDS:=rust/host
 PKG_BUILD_PARALLEL:=1
 
 include $(INCLUDE_DIR)/package.mk
-include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
+RUST_PREFER_DYNAMIC:=0
+include $(INCLUDE_DIR)/rust-package.mk
+CARGO_PKG_ARGS := --locked
 
 define Package/airoha-ponctl
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=PON
   TITLE:=Airoha PON control utility
-  DEPENDS:=$(RUST_ARCH_DEPENDS) +kmod-airoha-xpon
+  DEPENDS:=$(RUST_PKG_DEPENDS) +kmod-airoha-xpon
 endef
 
 define Package/airoha-ponctl/description
