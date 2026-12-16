@@ -261,7 +261,7 @@ return view.extend({
 		o.depends('mode', 'xgspon');
 		o.description = _('Used only by XG-PON and XGS-PON PLOAM registration; EPON registers with the PON MAC address.');
 
-		o = s.option(form.Value, 'registration_id', _('Device registration code'));
+		o = s.option(form.Value, 'registration_id', _('Operator registration code'));
 		o.password = true;
 		o.rmempty = true;
 		o.forcewrite = true;
